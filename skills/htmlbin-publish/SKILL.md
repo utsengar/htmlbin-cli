@@ -55,11 +55,35 @@ that path. The pattern document includes a content checklist, layout direction,
 and brand-sensing rules. The pattern's job is to shape both what's on the page
 and how it's laid out.
 
-### 5. Author the HTML, then publish
+### 5. Author the HTML, then publish or update
 
-Write a single self-contained HTML file to a temporary path, then:
+Write a single self-contained HTML file to a temporary path.
 
-    htmlbin publish <file>
+Before running any htmlbin command, decide: revision of an existing drop, or a
+new one?
+
+**Update (same URL, new version)** — the default when the user references a
+prior result, a URL or slug from earlier in this session, or says "update /
+revise / re-publish / the [X] doc":
+
+    # Slug known (from earlier in the session):
+    htmlbin update <slug> --file <file>
+
+    # Tagged with metadata on first publish (idempotent — no slug needed):
+    htmlbin publish <file> --upsert --metadata doc=<stable-id>
+
+`matched:true` in the response means an existing drop was updated; its absence
+means a new drop was created.
+
+**Publish new (new URL)** — only when the user says "new / fresh / separate /
+another", wants an immutable snapshot that won't change on future edits, or it
+is a genuinely different document. **If unsure, default to update.**
+
+    htmlbin publish <file> --metadata doc=<stable-id>
+
+Tag every new publish with `--metadata doc=<stable-id>` (e.g.
+`doc=opus-rules`). Future revisions can then use `--upsert` without needing to
+remember the slug.
 
 The command prints the URL. That URL is the deliverable.
 
@@ -71,6 +95,10 @@ The command prints the URL. That URL is the deliverable.
   is what gets published; you cannot retro-shape it.
 - **Do not invent patterns.** Only use what `htmlbin patterns list` returns.
 - **Pattern-free is allowed but must be declared.** Do not quietly skip step 3.
+- **Never use `htmlbin publish` for a revision.** If a drop for this content
+  already exists in this session, use `htmlbin update <slug>` or
+  `htmlbin publish --upsert --metadata doc=<id>`. Running `publish` on a
+  revision mints a new URL and leaves a duplicate in the system.
 
 ## References
 
