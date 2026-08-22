@@ -39,7 +39,7 @@ If no patterns are listed:
     htmlbin patterns init
 
 This installs the official pattern catalog locally. The bundled set today is
-`summary-roundup`, `pr-explainer`, `plan-spec-explainer`.
+`summary-roundup`, `pr-explainer`, `plan-spec-explainer`, `session-explainer`.
 
 ### 3. Match the task to a pattern
 
