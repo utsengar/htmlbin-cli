@@ -18,6 +18,8 @@ export interface CatalogEntry {
   description?: string;
   triggers?: string[];
   url: string;
+  /** Present only for prescriptive patterns that ship a reference skeleton. */
+  template_url?: string;
 }
 
 export interface CatalogIndex {
