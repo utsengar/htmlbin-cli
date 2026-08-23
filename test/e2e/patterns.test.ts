@@ -80,6 +80,35 @@ describe.skipIf(!distAvailable())("patterns e2e", () => {
     }
   });
 
+  it("init installs a prescriptive pattern's skeleton beside its .md", async () => {
+    const { env } = await makeIsolatedEnv();
+    const r = await runCli(
+      ["--output", "json", "patterns", "init", "--catalog", UNREACHABLE],
+      { env }
+    );
+    const parsed = parseJson<{
+      target_dir: string;
+      installed: Array<{
+        name: string;
+        template?: { status: string; name: string };
+      }>;
+    }>(r.stdout);
+
+    // The skeleton hangs off its pattern rather than sitting in `installed` as
+    // a sibling, so `installed` stays one entry per pattern.
+    const se = parsed?.installed.find((p) => p.name === "session-explainer");
+    expect(se?.template?.name).toBe("session-explainer.template.html");
+    expect(se?.template?.status).toBe("wrote");
+
+    const files = await readdir(parsed!.target_dir);
+    expect(files).toContain("session-explainer.template.html");
+
+    // Patterns without a skeleton must not acquire one.
+    const pr = parsed?.installed.find((p) => p.name === "pr-explainer");
+    expect(pr?.template).toBeUndefined();
+    expect(files).not.toContain("pr-explainer.template.html");
+  });
+
   it("init is idempotent — second run skips everything", async () => {
     const { env } = await makeIsolatedEnv();
     await runCli(["patterns", "init", "--catalog", UNREACHABLE], { env });
@@ -87,8 +116,14 @@ describe.skipIf(!distAvailable())("patterns e2e", () => {
       ["--output", "json", "patterns", "init", "--catalog", UNREACHABLE],
       { env }
     );
-    const parsed = parseJson<{ installed: Array<{ status: string }> }>(r.stdout);
+    const parsed = parseJson<{
+      installed: Array<{ status: string; template?: { status: string } }>;
+    }>(r.stdout);
     expect(parsed?.installed.every((p) => p.status === "skipped")).toBe(true);
+    // A nested skeleton has to be idempotent too, not silently rewritten.
+    expect(
+      parsed?.installed.every((p) => !p.template || p.template.status === "skipped")
+    ).toBe(true);
   });
 
   it("init --force overwrites every file", async () => {

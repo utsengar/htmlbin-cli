@@ -144,4 +144,73 @@ triggers:
   it("rejects mismatched expected name", () => {
     expect(() => parseAndValidatePattern(VALID, "summary-roundup")).toThrow(CliError);
   });
+
+  // ── prescriptive patterns: brand_scope + template ──────────────────────
+  const prescriptive = (extra: string) => `---
+name: session-explainer
+description: Explain an agent session
+triggers:
+  - publish this session
+brand_sensing: true
+${extra}
+---
+
+# Session explainer
+
+## When to use
+
+When the source is an agent session…
+`;
+
+  it("accepts brand_scope: colors-only and a matching template", () => {
+    const p = parseAndValidatePattern(
+      prescriptive("brand_scope: colors-only\ntemplate: session-explainer.template.html"),
+      "session-explainer"
+    );
+    expect(p.frontmatter.brand_scope).toBe("colors-only");
+    expect(p.frontmatter.template).toBe("session-explainer.template.html");
+  });
+
+  it("leaves brand_scope and template undefined when absent", () => {
+    const p = parseAndValidatePattern(VALID, "pr-explainer");
+    expect(p.frontmatter.brand_scope).toBeUndefined();
+    expect(p.frontmatter.template).toBeUndefined();
+  });
+
+  it("rejects an unknown brand_scope value", () => {
+    expect(() =>
+      parseAndValidatePattern(prescriptive("brand_scope: sometimes"), "session-explainer")
+    ).toThrow(CliError);
+  });
+
+  // The template filename is the only thing between a hostile catalog entry
+  // and a write outside the patterns dir, so it must be pinned to the
+  // pattern's own name.
+  it.each([
+    "../../../etc/passwd",
+    "/etc/passwd",
+    "other-pattern.template.html",
+    "session-explainer.html",
+  ])("rejects template %s", (bad) => {
+    expect(() =>
+      parseAndValidatePattern(prescriptive(`template: ${bad}`), "session-explainer")
+    ).toThrow(CliError);
+  });
+
+  // brand_sensing must stay a boolean. Widening it to accept "colors-only"
+  // would make every already-published CLI throw on the new pattern, and
+  // because `init` loops inside one try, that silently degrades the whole
+  // run to the bundled fallback.
+  it("still rejects a non-boolean brand_sensing", () => {
+    const bad = `---
+name: session-explainer
+triggers:
+  - publish this session
+brand_sensing: colors-only
+---
+
+## When to use
+`;
+    expect(() => parseAndValidatePattern(bad, "session-explainer")).toThrow(CliError);
+  });
 });

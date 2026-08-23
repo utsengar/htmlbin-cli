@@ -36,6 +36,15 @@ export function catalogPatternUrl(base: string, name: string): string {
   return `${base.replace(/\/+$/, "")}/${encodeURIComponent(name)}.md`;
 }
 
+/**
+ * Build the catalog URL for a pattern's reference skeleton. The filename is
+ * derived from the pattern name here rather than taken from the catalog, so a
+ * hostile entry can't redirect the fetch elsewhere.
+ */
+export function catalogTemplateUrl(base: string, name: string): string {
+  return `${base.replace(/\/+$/, "")}/${encodeURIComponent(name)}.template.html`;
+}
+
 /** Build the catalog index URL for a given base. */
 export function catalogIndexUrl(base: string): string {
   return `${base.replace(/\/+$/, "")}/index.json`;

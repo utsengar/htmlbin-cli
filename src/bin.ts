@@ -598,9 +598,22 @@ function registerPatternsCommands(program: Command): void {
             dir,
             source: rs,
             force: !!cmdOpts.force,
+            // Only catalog sources have a well-defined place to find a
+            // prescriptive pattern's skeleton.
+            ...(rs.kind === "catalog"
+              ? { catalogBase: cmdOpts.catalog ?? DEFAULT_CATALOG_BASE }
+              : {}),
           });
           ensureNoSilentSkip(r, "add");
-          emit(r, () => `${r.status === "wrote" ? "wrote" : "skipped"} ${r.path}\n`);
+          emit(r, () => {
+            const lines = [`${r.status === "wrote" ? "wrote" : "skipped"} ${r.path}\n`];
+            if (r.template) {
+              lines.push(
+                `${r.template.status === "wrote" ? "wrote" : "skipped"} ${r.template.path}\n`
+              );
+            }
+            return lines.join("");
+          });
         } catch (e) {
           die(e);
         }
