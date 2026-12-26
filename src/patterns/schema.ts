@@ -16,6 +16,22 @@ export interface PatternFrontmatter {
   description?: string;
   triggers: string[];
   brand_sensing: boolean; // default true
+  /**
+   * How much of the look brand sensing may touch. Prescriptive patterns
+   * narrow this to "colors-only" so the palette adapts but the structure
+   * doesn't. Absent means "all".
+   *
+   * Deliberately a separate key rather than widening `brand_sensing` to a
+   * union: older CLIs throw on a non-boolean `brand_sensing`, and unknown
+   * keys are ignored, so this stays forward-compatible.
+   */
+  brand_scope?: "all" | "colors-only";
+  /**
+   * Filename of a reference skeleton shipped beside the pattern, e.g.
+   * "session-explainer.template.html". Prescriptive patterns declare one so
+   * the agent fills a working structure instead of inventing a layout.
+   */
+  template?: string;
 }
 
 export interface ParsedPattern {
@@ -129,6 +145,42 @@ export function parseAndValidatePattern(
     brand_sensing = fm["brand_sensing"];
   }
 
+  // Optional: brand_scope (absent = "all")
+  let brand_scope: "all" | "colors-only" | undefined;
+  if (fm["brand_scope"] !== undefined) {
+    const v = fm["brand_scope"];
+    if (v !== "all" && v !== "colors-only") {
+      throw new CliError(
+        "invalid_arg",
+        "Pattern `brand_scope` must be \"all\" or \"colors-only\" when present."
+      );
+    }
+    brand_scope = v;
+  }
+
+  // Optional: template — a sibling skeleton filename. Constrained to
+  // `<name>.template.html` so a hostile catalog entry can't steer a write
+  // outside the patterns dir via `../` or an absolute path.
+  let template: string | undefined;
+  if (fm["template"] !== undefined) {
+    const v = fm["template"];
+    if (typeof v !== "string" || v.length === 0) {
+      throw new CliError(
+        "invalid_arg",
+        "Pattern `template` must be a non-empty string when present."
+      );
+    }
+    const expectedTemplate = `${name}.template.html`;
+    if (v !== expectedTemplate) {
+      throw new CliError(
+        "invalid_arg",
+        `Pattern \`template\` must be "${expectedTemplate}" (got "${v}").`,
+        { hint: "A pattern's skeleton is always named after the pattern." }
+      );
+    }
+    template = v;
+  }
+
   // Body: at least one `##` heading
   if (!/^##\s+\S/m.test(body)) {
     throw new CliError(
@@ -144,6 +196,8 @@ export function parseAndValidatePattern(
     brand_sensing,
   };
   if (description !== undefined) frontmatter.description = description;
+  if (brand_scope !== undefined) frontmatter.brand_scope = brand_scope;
+  if (template !== undefined) frontmatter.template = template;
 
   return { frontmatter, body, raw };
 }

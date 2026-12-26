@@ -10,8 +10,13 @@ export interface PublishOpts {
   title?: string;
   /** Description (cloud backend only). */
   description?: string;
-  /** Explicit slug override. */
+  /** Explicit slug. Required on gh-pages/cloudflare (becomes the URL
+   *  path / subdomain). On cloud, targets an existing drop — `publish`
+   *  routes to `updateDrop` (PUT, new version) instead of creating. */
   slug?: string;
+  /** Prompt or reasoning behind the page (cloud only). Public to anyone
+   *  with the link, so set it only when the user asked for that. */
+  context?: string;
   /** Owner-side tag bag (cloud only). gh-pages/cloudflare reject. */
   metadata?: Record<string, string>;
   /**
@@ -20,11 +25,6 @@ export interface PublishOpts {
    * Requires at least one metadata entry. Cloud only.
    */
   upsert?: boolean;
-  /**
-   * Free-form context for the drop — e.g. the prompt used to generate it.
-   * Cloud only; other backends ignore it.
-   */
-  context?: string;
 }
 
 export interface UpdateOpts {

@@ -1,6 +1,7 @@
 // CLI entrypoint. commander wires subcommands to backend methods.
 //
 //   htmlbin publish <file>             → publish
+//   htmlbin generate --prompt <text>   → generate with an LLM, then publish
 //   htmlbin list                       → list
 //   htmlbin delete <slug>              → delete
 //   htmlbin url <slug>                 → print URL
@@ -10,7 +11,7 @@
 // Every command accepts `--to <backend>`. The active backend resolves via
 // the precedence in src/config.ts.
 
-import { readFile, writeFile, unlink } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command, Option } from "commander";
@@ -29,6 +30,7 @@ import type {
   DropSummary,
   ListOpts,
   PublishOpts,
+  PublishResult,
   UpdateOpts,
 } from "./backend.js";
 import { parseMetadata, validateLocally } from "./cloud/metadata.js";
@@ -43,11 +45,16 @@ import { listPatterns } from "./patterns/list.js";
 import { initPatterns } from "./patterns/init.js";
 import { ensureNoSilentSkip, installPattern } from "./patterns/install.js";
 import { resolveSource } from "./patterns/sources.js";
-import { generateHtml } from "./llm/complete.js";
+import { generateHtml, titleFromHtml } from "./llm/complete.js";
 import { resolvePattern } from "./llm/pattern-resolve.js";
 import { updatePatterns } from "./patterns/update.js";
+// Pull the version from package.json at build time so `--version` and the
+// published npm version can never drift apart. tsup inlines the JSON value
+// during bundling — no runtime FS lookup, no need to ship package.json
+// alongside the bin.
+import pkg from "../package.json" with { type: "json" };
 
-const VERSION = "0.2.0";
+const VERSION = pkg.version;
 
 // Exit silently when the consumer closes the pipe (`htmlbin list | head -1`).
 // Without this, Node treats EPIPE on stdout/stderr as an unhandled error and
@@ -118,6 +125,9 @@ interface PublishCmdOpts extends GlobalOpts {
   title?: string;
   description?: string;
   slug?: string;
+  repo?: string;
+  branch?: string;
+  project?: string;
   metadata?: string[];
   upsert?: boolean;
 }
@@ -126,6 +136,7 @@ interface GenerateCmdOpts extends PublishCmdOpts {
   prompt: string;
   pattern?: string;
   data?: string;
+  includePrompt?: boolean;
 }
 
 interface UpdateCmdOpts extends GlobalOpts {
@@ -137,6 +148,9 @@ interface UpdateCmdOpts extends GlobalOpts {
 }
 
 interface ListCmdOpts extends GlobalOpts {
+  project?: string;
+  repo?: string;
+  branch?: string;
   limit?: string;
   metadata?: string[];
 }
@@ -153,23 +167,23 @@ interface SetupCmdOpts extends GlobalOpts {
   email?: string[];
 }
 
-async function makeBackend(name: BackendName, cfg: ConfigFile, setup: SetupCmdOpts = {}): Promise<Backend> {
+async function makeBackend(name: BackendName, cfg: ConfigFile, extra: PublishCmdOpts | SetupCmdOpts = {}): Promise<Backend> {
   switch (name) {
     case "cloud":
       return createCloudBackend({ apiUrl: cfg.api_url });
     case "gh-pages":
       return createGhPagesBackend({
-        repo: setup.repo ?? cfg.repo,
-        branch: setup.branch ?? cfg.branch,
+        repo: extra.repo ?? cfg.repo,
+        branch: extra.branch ?? cfg.branch,
       });
     case "cloudflare":
       return createCloudflareBackend({
         accountId: cfg.account_id,
-        project: setup.project ?? cfg.project,
-        setupIdp: setup.idp,
-        setupEmailDomain: setup.emailDomain,
-        setupEmail: setup.email,
-        productionBranch: setup.productionBranch,
+        project: (extra as PublishCmdOpts).project ?? cfg.project,
+        setupIdp: (extra as SetupCmdOpts).idp,
+        setupEmailDomain: (extra as SetupCmdOpts).emailDomain,
+        setupEmail: (extra as SetupCmdOpts).email,
+        productionBranch: (extra as SetupCmdOpts).productionBranch,
       });
   }
 }
@@ -231,17 +245,24 @@ function emit(payload: unknown, renderText: () => string): void {
   }
 }
 
+// Options shared by the commands that publish a page.
 function addPublishOptions(cmd: Command): Command {
   return cmd
     .option("--title <text>", "title (cloud backend; defaults to filename)")
     .option("--description <text>", "description (cloud backend)")
-    .option("--slug <name>", "explicit slug")
-    .option("--metadata <k=v...>", "metadata key=value (cloud only; repeatable, up to 10)")
+    .option(
+      "--slug <name>",
+      "target slug. cloud: publishes a new version of an existing drop. gh-pages/cloudflare: required (sets the URL path / subdomain)."
+    )
+    .option(
+      "--metadata <k=v...>",
+      "metadata key=value (cloud only; repeatable, up to 10)"
+    )
     .option("--upsert", "look up by --metadata first; PUT if found, POST if not (cloud only)");
 }
 
-function buildPublishOpts(file: string, cmdOpts: PublishCmdOpts, extra: Partial<PublishOpts> = {}): PublishOpts {
-  const opts: PublishOpts = { file, ...extra };
+function buildPublishOpts(file: string, cmdOpts: PublishCmdOpts): PublishOpts {
+  const opts: PublishOpts = { file };
   if (cmdOpts.title) opts.title = cmdOpts.title;
   if (cmdOpts.description) opts.description = cmdOpts.description;
   if (cmdOpts.slug) opts.slug = cmdOpts.slug;
@@ -254,7 +275,7 @@ function buildPublishOpts(file: string, cmdOpts: PublishCmdOpts, extra: Partial<
   return opts;
 }
 
-function emitDropResult(r: { url: string; slug: string; matched?: boolean; note?: string }, backend: BackendName): void {
+function emitPublishResult(r: PublishResult, backend: BackendName): void {
   const payload: Record<string, unknown> = { url: r.url, slug: r.slug, backend };
   if (r.matched !== undefined) payload.matched = r.matched;
   if (r.note) payload.note = r.note;
@@ -314,25 +335,33 @@ async function run(): Promise<void> {
       .command("publish")
       .description("Publish an HTML file and print the resulting URL")
       .argument("<file>", "path to an HTML file")
-  ).action(async (file: string, cmdOpts: PublishCmdOpts) => {
-    try {
-      const { backend, config } = await resolveActiveBackend(program.opts<GlobalOpts>());
-      const be = await makeBackend(backend, config);
-      const r = await be.publish(buildPublishOpts(file, cmdOpts));
-      emitDropResult(r, backend);
-    } catch (e) {
-      die(e);
-    }
-  });
+  )
+    .option("--repo <owner/name>", "repo (gh-pages; default: git remote origin)")
+    .option("--branch <name>", "branch (gh-pages; default: gh-pages)")
+    .option("--project <name>", "Pages project (cloudflare; default: $CLOUDFLARE_PAGES_PROJECT)")
+    .action(async (file: string, cmdOpts: PublishCmdOpts) => {
+      try {
+        const { backend, config } = await resolveActiveBackend(program.opts<GlobalOpts>());
+        const be = await makeBackend(backend, config, cmdOpts);
+        const r = await be.publish(buildPublishOpts(file, cmdOpts));
+        emitPublishResult(r, backend);
+      } catch (e) {
+        die(e);
+      }
+    });
 
   // --- generate ---
   addPublishOptions(
     program
       .command("generate")
-      .description("Generate an HTML page from a prompt and publish it, returning a URL")
+      .description("Generate an HTML page from a prompt and publish it (cloud only)")
       .requiredOption("--prompt <text>", "what to generate")
-      .option("--pattern <name>", "pattern to use as generation guide (default: auto-detected from prompt triggers)")
-      .option("--data <file>", "file whose contents are appended to the prompt (CSV, JSON, text)")
+      .option("--pattern <name>", "pattern to use as a guide (default: matched from the prompt)")
+      .option("--data <file>", "text file appended to the prompt (CSV, JSON, diff)")
+      .option(
+        "--include-prompt",
+        "publish the prompt with the page, visible to anyone with the link"
+      )
   ).action(async (cmdOpts: GenerateCmdOpts) => {
     try {
       const { backend, config } = await resolveActiveBackend(program.opts<GlobalOpts>());
@@ -358,17 +387,18 @@ async function run(): Promise<void> {
 
       const html = await generateHtml(cmdOpts.prompt, data, pattern ?? undefined);
 
-      const tmp = join(tmpdir(), `htmlbin-generate-${Date.now()}-${Math.random().toString(36).slice(2)}.html`);
-      await writeFile(tmp, html, "utf8");
-
-      let r;
+      const dir = await mkdtemp(join(tmpdir(), "htmlbin-generate-"));
       try {
-        r = await be.publish(buildPublishOpts(tmp, cmdOpts, { context: cmdOpts.prompt }));
+        const file = join(dir, "page.html");
+        await writeFile(file, html, "utf8");
+        const opts = buildPublishOpts(file, cmdOpts);
+        // The filename is ours, so it can't serve as the default title.
+        opts.title ??= titleFromHtml(html) ?? "Generated page";
+        if (cmdOpts.includePrompt) opts.context = cmdOpts.prompt;
+        emitPublishResult(await be.publish(opts), backend);
       } finally {
-        await unlink(tmp).catch(() => {});
+        await rm(dir, { recursive: true, force: true });
       }
-
-      emitDropResult(r, backend);
     } catch (e) {
       die(e);
     }
@@ -378,6 +408,9 @@ async function run(): Promise<void> {
   program
     .command("list")
     .description("List published drops on the active backend")
+    .option("--project <name>", "Pages project (cloudflare)")
+    .option("--repo <owner/name>", "repo (gh-pages)")
+    .option("--branch <name>", "branch (gh-pages)")
     .option("-n, --limit <n>", "max rows to return (default: all)")
     .option(
       "--metadata <k=v...>",
@@ -386,7 +419,7 @@ async function run(): Promise<void> {
     .action(async (cmdOpts: ListCmdOpts) => {
       try {
         const { backend, config } = await resolveActiveBackend(program.opts<GlobalOpts>());
-        const be = await makeBackend(backend, config);
+        const be = await makeBackend(backend, config, cmdOpts);
         const listOpts: ListOpts = {};
         if (cmdOpts.metadata?.length) {
           const parsed = parseMetadata(cmdOpts.metadata);
@@ -464,12 +497,15 @@ async function run(): Promise<void> {
   // --- delete ---
   program
     .command("delete")
-    .description("Delete a drop")
-    .argument("<slug>", "slug to delete")
-    .action(async (slug: string) => {
+    .description("Delete a drop (slug or PR number)")
+    .argument("<slug>", "slug or PR number")
+    .option("--project <name>", "Pages project (cloudflare)")
+    .option("--repo <owner/name>", "repo (gh-pages)")
+    .option("--branch <name>", "branch (gh-pages)")
+    .action(async (slug: string, cmdOpts: PublishCmdOpts) => {
       try {
         const { backend, config } = await resolveActiveBackend(program.opts<GlobalOpts>());
-        const be = await makeBackend(backend, config);
+        const be = await makeBackend(backend, config, cmdOpts);
         await be.delete(slug);
         emit({ deleted: true, slug, backend }, () => `deleted ${slug}\n`);
       } catch (e) {
@@ -481,11 +517,14 @@ async function run(): Promise<void> {
   program
     .command("url")
     .description("Print the URL for a given slug (no publish)")
-    .argument("<slug>", "slug")
-    .action(async (slug: string) => {
+    .argument("<slug>", "slug or PR number")
+    .option("--project <name>", "Pages project (cloudflare)")
+    .option("--repo <owner/name>", "repo (gh-pages)")
+    .option("--branch <name>", "branch (gh-pages)")
+    .action(async (slug: string, cmdOpts: PublishCmdOpts) => {
       try {
         const { backend, config } = await resolveActiveBackend(program.opts<GlobalOpts>());
-        const be = await makeBackend(backend, config);
+        const be = await makeBackend(backend, config, cmdOpts);
         const url = await be.url(slug);
         emit({ url, slug, backend }, () => url + "\n");
       } catch (e) {
@@ -637,9 +676,22 @@ function registerPatternsCommands(program: Command): void {
             dir,
             source: rs,
             force: !!cmdOpts.force,
+            // Only catalog sources have a well-defined place to find a
+            // prescriptive pattern's skeleton.
+            ...(rs.kind === "catalog"
+              ? { catalogBase: cmdOpts.catalog ?? DEFAULT_CATALOG_BASE }
+              : {}),
           });
           ensureNoSilentSkip(r, "add");
-          emit(r, () => `${r.status === "wrote" ? "wrote" : "skipped"} ${r.path}\n`);
+          emit(r, () => {
+            const lines = [`${r.status === "wrote" ? "wrote" : "skipped"} ${r.path}\n`];
+            if (r.template) {
+              lines.push(
+                `${r.template.status === "wrote" ? "wrote" : "skipped"} ${r.template.path}\n`
+              );
+            }
+            return lines.join("");
+          });
         } catch (e) {
           die(e);
         }

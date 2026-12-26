@@ -81,3 +81,9 @@ function extractHtml(raw: string): string {
 
   return stripped;
 }
+
+/** Text of the page's <title>, or undefined when it has none. */
+export function titleFromHtml(html: string): string | undefined {
+  const title = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1];
+  return title?.replace(/\s+/g, " ").trim() || undefined;
+}

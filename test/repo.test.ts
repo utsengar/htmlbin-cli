@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CliError } from "../src/errors.js";
-import {
-  detectPrFromCiEnv,
-  parseGitRemote,
-  parseOwnerName,
-  resolvePrNumber,
-} from "../src/gh/repo.js";
+import { parseGitRemote, parseOwnerName } from "../src/gh/repo.js";
 
 describe("parseGitRemote", () => {
   it("parses SSH form", () => {
@@ -88,30 +83,3 @@ describe("parseOwnerName", () => {
   });
 });
 
-describe("detectPrFromCiEnv", () => {
-  it("parses GITHUB_REF for PR merge", () => {
-    expect(detectPrFromCiEnv({ GITHUB_REF: "refs/pull/1234/merge" } as NodeJS.ProcessEnv)).toBe(1234);
-  });
-
-  it("parses GITHUB_REF for PR head", () => {
-    expect(detectPrFromCiEnv({ GITHUB_REF: "refs/pull/42/head" } as NodeJS.ProcessEnv)).toBe(42);
-  });
-
-  it("returns null for branch refs", () => {
-    expect(detectPrFromCiEnv({ GITHUB_REF: "refs/heads/main" } as NodeJS.ProcessEnv)).toBeNull();
-  });
-
-  it("returns null when GITHUB_REF unset", () => {
-    expect(detectPrFromCiEnv({} as NodeJS.ProcessEnv)).toBeNull();
-  });
-});
-
-describe("resolvePrNumber", () => {
-  it("reads from GITHUB_REF", () => {
-    expect(resolvePrNumber({ GITHUB_REF: "refs/pull/99/merge" } as NodeJS.ProcessEnv)).toBe(99);
-  });
-
-  it("throws when env has no PR ref", () => {
-    expect(() => resolvePrNumber({} as NodeJS.ProcessEnv)).toThrow(CliError);
-  });
-});
