@@ -201,7 +201,7 @@ export const CLIENT_JS = `(function(){
     document.documentElement.appendChild(pop);
     var rect = bar.querySelector(".hb-publish").getBoundingClientRect();
     var popRect = pop.getBoundingClientRect();
-    pop.style.top = (rect.bottom + 6) + "px";
+    pop.style.top = (document.querySelector(".hb-bar").getBoundingClientRect().bottom + 6) + "px";
     pop.style.left = Math.max(8, Math.min(window.innerWidth - popRect.width - 8, rect.right - popRect.width)) + "px";
     setTimeout(function(){
       document.addEventListener("click", outsideClose, true);
