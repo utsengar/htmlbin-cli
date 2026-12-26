@@ -7,6 +7,7 @@
 import { mkdir, writeFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { CliError } from "../errors.js";
+import { catalogTemplateUrl } from "./paths.js";
 import { parseAndValidatePattern, type ParsedPattern } from "./schema.js";
 import { fetchSource, type ResolvedSource } from "./sources.js";
 
@@ -27,6 +28,12 @@ export interface InstallTarget {
    * content directly so we don't try to fetch anything.
    */
   rawOverride?: string;
+  /**
+   * Catalog base to pull a prescriptive pattern's skeleton from. Set only
+   * when the pattern came from a catalog; without it a declared template is
+   * skipped rather than guessed at.
+   */
+  catalogBase?: string;
 }
 
 export interface InstallResult {
@@ -36,6 +43,8 @@ export interface InstallResult {
   path: string;
   /** True if the file existed before this call. */
   preexisting: boolean;
+  /** Set when the pattern declared a skeleton and it was installed too. */
+  template?: InstallResult;
 }
 
 export async function installPattern(t: InstallTarget): Promise<InstallResult> {
@@ -61,7 +70,25 @@ export async function installPattern(t: InstallTarget): Promise<InstallResult> {
 
   const raw = t.rawOverride ?? (await fetchSource(t.source));
   const parsed = parseAndValidatePattern(raw, presumedName);
-  return writePattern(t.dir, parsed, t.force);
+  const result = await writePattern(t.dir, parsed, t.force);
+
+  // Prescriptive patterns declare a skeleton. Only fetch it when we know the
+  // catalog it came from — for a file/gist/github source there's nowhere
+  // well-defined to look, and guessing would mean a speculative request.
+  if (parsed.frontmatter.template && t.catalogBase) {
+    const body = await fetchSource({
+      kind: "url",
+      url: catalogTemplateUrl(t.catalogBase, parsed.frontmatter.name),
+    });
+    result.template = await writeTemplate(
+      t.dir,
+      parsed.frontmatter.name,
+      body,
+      t.force
+    );
+  }
+
+  return result;
 }
 
 export async function writePattern(
@@ -90,6 +117,34 @@ export async function writePattern(
     path,
     preexisting,
   };
+}
+
+/**
+ * Write a pattern's reference skeleton next to its .md.
+ *
+ * The destination filename is derived from the *validated* pattern name, not
+ * from anything the catalog returned, so a hostile entry can't steer the write
+ * outside `dir` via `../` or an absolute path. Same skip/force semantics as
+ * writePattern, so `init` stays idempotent.
+ */
+export async function writeTemplate(
+  dir: string,
+  patternName: string,
+  body: string,
+  force: boolean
+): Promise<InstallResult> {
+  const filename = `${patternName}.template.html`;
+  const path = join(dir, filename);
+  const preexisting = await exists(path);
+
+  if (preexisting && !force) {
+    return { status: "skipped", name: filename, path, preexisting: true };
+  }
+
+  await mkdir(dir, { recursive: true });
+  await writeFile(path, body, "utf8");
+
+  return { status: "wrote", name: filename, path, preexisting };
 }
 
 export async function exists(path: string): Promise<boolean> {

@@ -15,9 +15,10 @@ const LOGO = [
 // One row per command group, with the subcommand verbs pipe-separated.
 const COMMANDS: ReadonlyArray<readonly [string, string]> = [
   ["$ htmlbin publish <file>",                       "Publish an HTML file and print the URL"],
+  ["$ htmlbin update <slug>",                        "Update a published drop on the same URL"],
   ["$ htmlbin serve <path> | --status | --stop",    "Run a local preview with live reload"],
   ["$ htmlbin list | url <slug> | delete <slug>",   "Browse and manage published drops"],
-  ["$ htmlbin patterns list | init | add <source>", "Install + manage local patterns"],
+  ["$ htmlbin patterns list | init | add | update", "Install + manage local patterns"],
   ["$ htmlbin login",                                "Sign in to htmlbin.dev (cloud backend)"],
   ["$ htmlbin setup --to <backend>",                "One-time backend setup (gh-pages, cloudflare)"],
 ];
@@ -75,7 +76,7 @@ export function formatRootHelp(version: string): string {
   lines.push(
     "  The command-line interface for " +
     paint("<", RED) + "htmlbin" + paint(">", RED) +
-    " — publish HTML, get a URL."
+    ". Publish HTML, get a URL."
   );
   lines.push("");
 
