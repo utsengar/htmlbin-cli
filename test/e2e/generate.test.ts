@@ -53,7 +53,7 @@ describe.skipIf(!distAvailable())("generate e2e", () => {
       cwd: baseDir,
       env: {
         ...env,
-        HTMLBIN_TOKEN: "hb_test",
+        HTMLBIN_TOKEN: `hb_${"a".repeat(43)}`,
         HTMLBIN_LLM_BASE_URL: `${base}/v1`,
         HTMLBIN_LLM_MODEL: "test-model",
       },
