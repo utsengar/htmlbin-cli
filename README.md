@@ -101,6 +101,7 @@ Each non-default backend has a one-time setup step. Run `htmlbin setup --to gh-p
 
 ```
 htmlbin publish <file>    Publish a file and print the URL
+htmlbin serve <path>      Preview a file or folder locally with live reload
 htmlbin list              List existing drops
 htmlbin url <slug>        Print the URL for a slug
 htmlbin delete <slug>     Remove a drop

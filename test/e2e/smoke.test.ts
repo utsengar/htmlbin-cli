@@ -40,6 +40,30 @@ describe.skipIf(!distAvailable())("CLI smoke", () => {
     expect(r.stderr.toLowerCase()).toContain("unknown command");
   });
 
+  it("no arguments prints the help", async () => {
+    const r = await runCli([]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("htmlbin publish <file>");
+  });
+
+  it("serve previews a file until it is stopped", async () => {
+    const { env, baseDir } = await makeIsolatedEnv();
+    await writeFile(join(baseDir, "a.html"), "<h1>local preview</h1>", "utf8");
+    const opts = { env, cwd: baseDir };
+    const running = runCli(["--output", "json", "serve", "a.html", "--no-open"], opts);
+    let status: { running?: boolean; url?: string } | null = null;
+    for (let i = 0; i < 50 && !status?.running; i++) {
+      const r = await runCli(["--output", "json", "serve", "--status"], opts);
+      status = r.exitCode === 0 ? parseJson(r.stdout) : null;
+    }
+    expect(status?.running).toBe(true);
+    const page = await (await fetch(status!.url!)).text();
+    expect(page).toContain("<h1>local preview</h1>");
+    expect(page).toContain("/__hb/client.js");
+    await runCli(["serve", "--stop"], opts);
+    expect((await running).exitCode).toBe(0);
+  });
+
   it("unknown --to value is rejected by commander", async () => {
     const r = await runCli(["--to", "vercel", "list"]);
     expect(r.exitCode).not.toBe(0);
