@@ -49,6 +49,11 @@ export type CliErrorCode =
   | "cloudflare_project_missing"
   | "cloudflare_access_not_enabled"
   | "network_error"
+  | "no_llm_provider"
+  | "llm_error"
+  | "serve_already_running"
+  | "serve_not_running"
+  | "serve_port_in_use"
   | "unknown";
 
 export class CliError extends Error {
@@ -117,7 +122,14 @@ export function exitCodeFor(code: CliErrorCode): number {
       return 7;
     case "network_error":
     case "server_misconfigured":
+    case "llm_error":
+    case "serve_port_in_use":
       return 8;
+    case "no_llm_provider":
+      return 9;
+    case "serve_already_running":
+    case "serve_not_running":
+      return 7;
     default:
       return 1;
   }

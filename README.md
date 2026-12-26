@@ -101,6 +101,8 @@ Each non-default backend has a one-time setup step. Run `htmlbin setup --to gh-p
 
 ```
 htmlbin publish <file>    Publish a file and print the URL
+htmlbin generate          Generate a page from a prompt and publish it
+htmlbin serve <path>      Preview a file or folder locally with live reload
 htmlbin list              List existing drops
 htmlbin url <slug>        Print the URL for a slug
 htmlbin delete <slug>     Remove a drop
@@ -125,6 +127,20 @@ Run `htmlbin <command> --help` for full options.
 ## Patterns
 
 Patterns are short Markdown files that pre-shape a drop for a recurring use case (a pull-request explainer, a weekly roundup, a plan write-up). Coding agents discover them via the [agent skill](https://htmlbin.dev/.well-known/agent-skills/htmlbin/SKILL.md). Run `htmlbin patterns init` to install the official catalog.
+
+## Generate
+
+Cloud backend only. `htmlbin generate` sends a prompt to an OpenAI-compatible endpoint that you configure, then publishes the page it returns.
+
+```bash
+export HTMLBIN_LLM_BASE_URL=http://localhost:11434/v1
+export HTMLBIN_LLM_MODEL=llama3.2
+export HTMLBIN_LLM_API_KEY=...   # omit for endpoints without a key
+
+htmlbin generate --prompt "Explain this PR" --data changes.patch
+```
+
+A matching pattern guides the page; choose one with `--pattern <name>`. The prompt is not published unless you pass `--include-prompt`, which shows it to anyone with the link.
 
 ## Metadata
 
@@ -166,7 +182,8 @@ This is the recommended pattern for PR-preview workflows. Tag with `repo` and `p
 | `5` | Rate limit or quota exceeded |
 | `6` | Size limit exceeded |
 | `7` | Invalid argument |
-| `8` | Network or server error |
+| `8` | Network, server, or LLM provider error |
+| `9` | No LLM endpoint configured |
 
 ## License
 

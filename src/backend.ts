@@ -14,6 +14,9 @@ export interface PublishOpts {
    *  path / subdomain). On cloud, targets an existing drop — `publish`
    *  routes to `updateDrop` (PUT, new version) instead of creating. */
   slug?: string;
+  /** Prompt or reasoning behind the page (cloud only). Public to anyone
+   *  with the link, so set it only when the user asked for that. */
+  context?: string;
   /** Owner-side tag bag (cloud only). gh-pages/cloudflare reject. */
   metadata?: Record<string, string>;
   /**

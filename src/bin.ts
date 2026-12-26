@@ -1,6 +1,7 @@
 // CLI entrypoint. commander wires subcommands to backend methods.
 //
 //   htmlbin publish <file>             → publish
+//   htmlbin generate --prompt <text>   → generate with an LLM, then publish
 //   htmlbin list                       → list
 //   htmlbin delete <slug>              → delete
 //   htmlbin url <slug>                 → print URL
@@ -10,6 +11,9 @@
 // Every command accepts `--to <backend>`. The active backend resolves via
 // the precedence in src/config.ts.
 
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Command, Option } from "commander";
 import { createCloudBackend } from "./backends/cloud.js";
 import { createGhPagesBackend } from "./backends/gh-pages.js";
@@ -26,6 +30,7 @@ import type {
   DropSummary,
   ListOpts,
   PublishOpts,
+  PublishResult,
   UpdateOpts,
 } from "./backend.js";
 import { parseMetadata, validateLocally } from "./cloud/metadata.js";
@@ -40,6 +45,10 @@ import { listPatterns } from "./patterns/list.js";
 import { initPatterns } from "./patterns/init.js";
 import { ensureNoSilentSkip, installPattern } from "./patterns/install.js";
 import { resolveSource } from "./patterns/sources.js";
+import { generateHtml, titleFromHtml } from "./llm/complete.js";
+import { resolvePattern } from "./llm/pattern-resolve.js";
+import { startServe, statusServe, stopServe } from "./serve/index.js";
+import { formatRootHelp } from "./banner.js";
 import { updatePatterns } from "./patterns/update.js";
 // Pull the version from package.json at build time so `--version` and the
 // published npm version can never drift apart. tsup inlines the JSON value
@@ -123,6 +132,13 @@ interface PublishCmdOpts extends GlobalOpts {
   project?: string;
   metadata?: string[];
   upsert?: boolean;
+}
+
+interface GenerateCmdOpts extends PublishCmdOpts {
+  prompt: string;
+  pattern?: string;
+  data?: string;
+  includePrompt?: boolean;
 }
 
 interface UpdateCmdOpts extends GlobalOpts {
@@ -231,12 +247,62 @@ function emit(payload: unknown, renderText: () => string): void {
   }
 }
 
+// Options shared by the commands that publish a page.
+function addPublishOptions(cmd: Command): Command {
+  return cmd
+    .option("--title <text>", "title (cloud backend; defaults to filename)")
+    .option("--description <text>", "description (cloud backend)")
+    .option(
+      "--slug <name>",
+      "target slug. cloud: publishes a new version of an existing drop. gh-pages/cloudflare: required (sets the URL path / subdomain)."
+    )
+    .option(
+      "--metadata <k=v...>",
+      "metadata key=value (cloud only; repeatable, up to 10)"
+    )
+    .option("--upsert", "look up by --metadata first; PUT if found, POST if not (cloud only)");
+}
+
+function buildPublishOpts(file: string, cmdOpts: PublishCmdOpts): PublishOpts {
+  const opts: PublishOpts = { file };
+  if (cmdOpts.title) opts.title = cmdOpts.title;
+  if (cmdOpts.description) opts.description = cmdOpts.description;
+  if (cmdOpts.slug) opts.slug = cmdOpts.slug;
+  if (cmdOpts.metadata?.length) {
+    const parsed = parseMetadata(cmdOpts.metadata);
+    validateLocally(parsed);
+    opts.metadata = parsed;
+  }
+  if (cmdOpts.upsert) opts.upsert = true;
+  return opts;
+}
+
+function emitPublishResult(r: PublishResult, backend: BackendName): void {
+  const payload: Record<string, unknown> = { url: r.url, slug: r.slug, backend };
+  if (r.matched !== undefined) payload.matched = r.matched;
+  if (r.note) payload.note = r.note;
+  emit(payload, () => {
+    if (r.note) process.stderr.write(`note:  ${r.note}\n`);
+    return r.url + "\n";
+  });
+}
+
 async function run(): Promise<void> {
   const program = new Command();
   program
     .name("htmlbin")
     .description("Publish HTML, get a URL. Cloud by default; pluggable backends for org-internal hosting.")
     .version(VERSION)
+    // Show help when invoked with no subcommand. A root action also receives
+    // mistyped subcommands, so those have to be rejected here.
+    .action(() => {
+      if (program.args.length > 0) {
+        program.error(`error: unknown command '${program.args[0]}'`, {
+          code: "commander.unknownCommand",
+        });
+      }
+      process.stdout.write(formatRootHelp(VERSION));
+    })
     .addOption(
       new Option("--to <backend>", "backend to use: cloud | gh-pages | cloudflare").choices([
         "cloud",
@@ -254,6 +320,12 @@ async function run(): Promise<void> {
         "include raw upstream HTTP response bodies in error details (also: HTMLBIN_DEBUG=1). Off by default to avoid leaking server responses into public CI logs."
       )
     );
+
+  // Replace just the ROOT command's helpInformation. Assigning to
+  // configureHelp would propagate to subcommands; reassigning the method
+  // directly on `program` keeps subcommand `--help` using commander's
+  // default formatter (which is the right shape for per-command help).
+  program.helpInformation = () => formatRootHelp(VERSION);
 
   // Sync OUTPUT_MODE + User-Agent before each command runs so die() and
   // emit() see the resolved value, and outbound HTTP carries the detected
@@ -276,55 +348,79 @@ async function run(): Promise<void> {
   });
 
   // --- publish ---
-  program
-    .command("publish")
-    .description("Publish an HTML file and print the resulting URL")
-    .argument("<file>", "path to an HTML file")
-    .option("--title <text>", "title (cloud backend; defaults to filename)")
-    .option("--description <text>", "description (cloud backend)")
-    .option(
-      "--slug <name>",
-      "target slug. cloud: publishes a new version of an existing drop. gh-pages/cloudflare: required (sets the URL path / subdomain)."
-    )
+  addPublishOptions(
+    program
+      .command("publish")
+      .description("Publish an HTML file and print the resulting URL")
+      .argument("<file>", "path to an HTML file")
+  )
     .option("--repo <owner/name>", "repo (gh-pages; default: git remote origin)")
     .option("--branch <name>", "branch (gh-pages; default: gh-pages)")
     .option("--project <name>", "Pages project (cloudflare; default: $CLOUDFLARE_PAGES_PROJECT)")
-    .option(
-      "--metadata <k=v...>",
-      "metadata key=value (cloud only; repeatable, up to 10)"
-    )
-    .option("--upsert", "look up by --metadata first; PUT if found, POST if not (cloud only)")
     .action(async (file: string, cmdOpts: PublishCmdOpts) => {
       try {
         const { backend, config } = await resolveActiveBackend(program.opts<GlobalOpts>());
         const be = await makeBackend(backend, config, cmdOpts);
-        const opts: PublishOpts = { file };
-        if (cmdOpts.title) opts.title = cmdOpts.title;
-        if (cmdOpts.description) opts.description = cmdOpts.description;
-        if (cmdOpts.slug) opts.slug = cmdOpts.slug;
-        if (cmdOpts.metadata?.length) {
-          const parsed = parseMetadata(cmdOpts.metadata);
-          validateLocally(parsed);
-          opts.metadata = parsed;
-        }
-        if (cmdOpts.upsert) opts.upsert = true;
-        const r = await be.publish(opts);
-        const payload: Record<string, unknown> = {
-          url: r.url,
-          slug: r.slug,
-          backend,
-        };
-        if (r.matched !== undefined) payload.matched = r.matched;
-        if (r.note) payload.note = r.note;
-        emit(payload, () => {
-          let out = r.url + "\n";
-          if (r.note) process.stderr.write(`note:  ${r.note}\n`);
-          return out;
-        });
+        const r = await be.publish(buildPublishOpts(file, cmdOpts));
+        emitPublishResult(r, backend);
       } catch (e) {
         die(e);
       }
     });
+
+  // --- generate ---
+  addPublishOptions(
+    program
+      .command("generate")
+      .description("Generate an HTML page from a prompt and publish it (cloud only)")
+      .requiredOption("--prompt <text>", "what to generate")
+      .option("--pattern <name>", "pattern to use as a guide (default: matched from the prompt)")
+      .option("--data <file>", "text file appended to the prompt (CSV, JSON, diff)")
+      .option(
+        "--include-prompt",
+        "publish the prompt with the page, visible to anyone with the link"
+      )
+  ).action(async (cmdOpts: GenerateCmdOpts) => {
+    try {
+      const { backend, config } = await resolveActiveBackend(program.opts<GlobalOpts>());
+      if (backend !== "cloud") {
+        throw new CliError(
+          "invalid_arg",
+          "generate is only supported on the cloud backend."
+        );
+      }
+      const be = await makeBackend(backend, config);
+
+      let data: string | undefined;
+      if (cmdOpts.data) {
+        data = await readFile(cmdOpts.data, "utf8").catch(() => {
+          throw new CliError("file_not_found", `Cannot read data file: ${cmdOpts.data}`);
+        });
+      }
+
+      const pattern = await resolvePattern({ name: cmdOpts.pattern, prompt: cmdOpts.prompt });
+      if (pattern && OUTPUT_MODE === "text") {
+        process.stderr.write(`pattern: ${pattern.name}\n`);
+      }
+
+      const html = await generateHtml(cmdOpts.prompt, data, pattern ?? undefined);
+
+      const dir = await mkdtemp(join(tmpdir(), "htmlbin-generate-"));
+      try {
+        const file = join(dir, "page.html");
+        await writeFile(file, html, "utf8");
+        const opts = buildPublishOpts(file, cmdOpts);
+        // The filename is ours, so it can't serve as the default title.
+        opts.title ??= titleFromHtml(html) ?? "Generated page";
+        if (cmdOpts.includePrompt) opts.context = cmdOpts.prompt;
+        emitPublishResult(await be.publish(opts), backend);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    } catch (e) {
+      die(e);
+    }
+  });
 
   // --- list ---
   program
@@ -496,7 +592,91 @@ async function run(): Promise<void> {
   // --- patterns (sub-subcommands: list, init, add) ---
   registerPatternsCommands(program);
 
+  // --- serve ---
+  registerServeCommand(program);
+
   await program.parseAsync(process.argv);
+}
+
+// ---------------------------------------------------------------
+// `htmlbin serve` — local preview server for HTML and Markdown files.
+// Three modes on one command:
+//   serve <path>     start (runs in foreground until SIGINT / idle)
+//   serve --status   print state of any running server in this cwd
+//   serve --stop     stop the running server in this cwd
+// Agent-first: --output json emits structured events per line; in agent
+// contexts the browser doesn't auto-open and idle timeout drops to 5 min.
+// ---------------------------------------------------------------
+
+interface ServeCmdOpts extends GlobalOpts {
+  port?: string;
+  host?: string;
+  open?: boolean;
+  reload?: boolean;
+  overlay?: boolean;
+  idleTimeout?: string;
+  status?: boolean;
+  stop?: boolean;
+}
+
+function registerServeCommand(program: Command): void {
+  program
+    .command("serve")
+    .description("Run a local preview server for an HTML or Markdown file (or a directory)")
+    .argument("[path]", "file or directory to serve (omit when using --status or --stop)")
+    .option("--port <n>", "port to listen on (default: ephemeral)")
+    .option("--host <addr>", "host to bind", "127.0.0.1")
+    .option("--no-open", "do not open the URL in a browser (default in agent contexts)")
+    .option("--no-reload", "disable live-reload on file change")
+    .option("--no-overlay", "disable the floating status pill on raw HTML pages")
+    .option("--idle-timeout <minutes>", "auto-shutdown after N idle minutes; 0 disables")
+    .option("--status", "print the state of the running server in this directory")
+    .option("--stop", "stop the running server in this directory")
+    .action(async (path: string | undefined, cmdOpts: ServeCmdOpts) => {
+      try {
+        const json = OUTPUT_MODE === "json";
+        if (cmdOpts.status) {
+          await statusServe(json);
+          return;
+        }
+        if (cmdOpts.stop) {
+          await stopServe(json);
+          return;
+        }
+        if (!path) {
+          throw new CliError(
+            "invalid_arg",
+            "Missing path. Pass a file or directory, or use --status / --stop."
+          );
+        }
+        const startArgs: Parameters<typeof startServe>[0] = {
+          path,
+          host: cmdOpts.host,
+          open: cmdOpts.open,
+          reload: cmdOpts.reload,
+          overlay: cmdOpts.overlay,
+          json,
+          agentContext: isAgentContext(),
+        };
+        if (cmdOpts.port !== undefined) {
+          const n = Number.parseInt(cmdOpts.port, 10);
+          if (!Number.isFinite(n) || n < 0 || n > 65535) {
+            throw new CliError("invalid_arg", `--port must be 0..65535 (got: ${cmdOpts.port})`);
+          }
+          startArgs.port = n;
+        }
+        if (cmdOpts.idleTimeout !== undefined) {
+          const n = Number.parseInt(cmdOpts.idleTimeout, 10);
+          if (!Number.isFinite(n) || n < 0) {
+            throw new CliError("invalid_arg", `--idle-timeout must be >= 0 (got: ${cmdOpts.idleTimeout})`);
+          }
+          startArgs.idleTimeout = n;
+        }
+        await startServe(startArgs);
+      } catch (e) {
+        die(e);
+      }
+    });
 }
 
 // ---------------------------------------------------------------

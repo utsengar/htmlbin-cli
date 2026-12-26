@@ -64,6 +64,7 @@ export function createCloudBackend(opts: CloudBackendOpts = {}): Backend {
         const title = po.title?.trim() || defaultTitle(filePath);
         const body: Parameters<CloudApi["updateDrop"]>[1] = { html, title };
         if (po.description) body.description = po.description;
+        if (po.context) body.context = po.context;
         if (po.metadata && Object.keys(po.metadata).length > 0) {
           body.metadata = po.metadata;
         }
@@ -92,6 +93,7 @@ export function createCloudBackend(opts: CloudBackendOpts = {}): Backend {
           const title = po.title?.trim() || defaultTitle(filePath);
           const body: Parameters<CloudApi["updateDrop"]>[1] = { html, title };
           if (po.description) body.description = po.description;
+          if (po.context) body.context = po.context;
           body.metadata = po.metadata;
           const drop = await (await api()).updateDrop(slug, body);
           return { url: drop.url, slug: drop.slug, matched: true };
@@ -103,6 +105,7 @@ export function createCloudBackend(opts: CloudBackendOpts = {}): Backend {
       const title = po.title?.trim() || defaultTitle(filePath);
       const body: Parameters<CloudApi["publish"]>[0] = { html, title };
       if (po.description) body.description = po.description;
+      if (po.context) body.context = po.context;
       if (po.metadata && Object.keys(po.metadata).length > 0) {
         body.metadata = po.metadata;
       }

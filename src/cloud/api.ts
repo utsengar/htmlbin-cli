@@ -88,6 +88,7 @@ export class CloudApi {
       html: string;
       title?: string;
       description?: string;
+      context?: string;
       metadata?: Record<string, string>;
     }
   ): Promise<CloudDrop> {
